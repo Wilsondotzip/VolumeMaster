@@ -1542,8 +1542,10 @@ def main():
     start_in_tray = "--tray" in sys.argv[1:]
     qt_args = [sys.argv[0]] + [arg for arg in sys.argv[1:] if arg not in ("--minimized", "--tray")]
 
+    os.environ["QT_LOGGING_RULES"] = "qt.qpa.services.warning=false"
     app = QApplication(qt_args)
     app.setQuitOnLastWindowClosed(False)
+    app.setDesktopFileName("VolumeMaster")
     app.setStyleSheet(
         """
         QWidget {
