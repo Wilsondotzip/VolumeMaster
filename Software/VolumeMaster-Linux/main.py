@@ -12,7 +12,7 @@ import pulsectl
 import serial
 from serial.tools import list_ports
 from PySide6.QtCore import QObject, QSettings, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon
+from PySide6.QtGui import QColor, QFont, QIcon, QAction
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -32,6 +32,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
+    QSystemTrayIcon,
+    QMenu,
+    QMainWindow,
 )
 
 BAUD_RATE = 9600
@@ -56,6 +59,9 @@ SERIAL_HINTS = (
     "VolumeMaster",
     "CH340",
     "CH341",
+    QSystemTrayIcon,
+    QMenu,
+    QMainWindow,
     "USB Serial",
     "USB2.0-Serial",
     "Arduino",
@@ -948,7 +954,7 @@ class OnboardingDialog(QDialog):
             self.refresh_summary()
 
 
-class MainWindow(QWidget):
+class MainWindow(QMainWindow):
     def __init__(self, pc: PulseCore, vol_worker: VolumeWorker, serial_config: SerialConfig, autostart_manager: AutostartManager):
         super().__init__()
         self.pc = pc
@@ -983,8 +989,13 @@ class MainWindow(QWidget):
         self.init_ui()
         self.load_settings()
 
+        self.setup_tray()
+
     def init_ui(self):
-        root = QVBoxLayout(self)
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+
+        root = QVBoxLayout(central_widget)
         root.setContentsMargins(18, 14, 18, 14)
         root.setSpacing(10)
 
@@ -1336,6 +1347,52 @@ class MainWindow(QWidget):
         elif accepted:
             self.settings.setValue("ui/first_run_complete", False)
         self.refresh_serial_port_label()
+
+    def setup_tray(self):
+        self.tray_icon = QSystemTrayIcon(self)
+
+        self.tray_icon.setIcon(QIcon("icon.png"))
+        self.tray_icon.setToolTip("VolumeMaster")
+
+        # Create tray menu
+        tray_menu = QMenu()
+
+        show_action = QAction("Open VolumeMaster", self)
+        show_action.triggered.connect(self.show_window)
+
+        exit_action = QAction("Exit", self)
+        exit_action.triggered.connect(self.exit_application)
+
+
+        tray_menu.addAction(show_action)
+        tray_menu.addSeparator()
+        tray_menu.addAction(exit_action)
+
+        self.tray_icon.setContextMenu(tray_menu)
+
+        # Double click to open
+        self.tray_icon.activated.connect(self.tray_activated)
+
+        self.tray_icon.show()
+
+    def tray_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self.show_window()
+
+    def show_window(self):
+        self.show()
+        self.setWindowState(
+            self.windowState() & ~Qt.WindowState.WindowMinimized
+        )
+        self.activateWindow()
+
+    def exit_application(self):
+        self.tray_icon.hide()
+        QApplication.quit()
+
+    def closeEvent(self, event):
+        event.ignore()
+        self.hide()
 
 
 class SerialWorker(QObject):
