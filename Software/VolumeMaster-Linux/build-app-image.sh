@@ -17,7 +17,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 # Step 3: Build onefile executable
-pyinstaller --onefile --name=$EXEC_NAME --add-data "icon.png:." main.py
+pyinstaller --onefile --name=$EXEC_NAME --add-data "icon.png:." --add-data "tray-green.png:." main.py
 
 
 # Deactivate venv

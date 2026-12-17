@@ -1351,7 +1351,7 @@ class MainWindow(QMainWindow):
     def setup_tray(self):
         self.tray_icon = QSystemTrayIcon(self)
 
-        self.tray_icon.setIcon(QIcon("icon.png"))
+        self.tray_icon.setIcon(QIcon("tray-green.png"))
         self.tray_icon.setToolTip("VolumeMaster")
 
         # Create tray menu
