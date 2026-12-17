@@ -291,6 +291,12 @@ class AutostartManager:
     def set_start_in_tray(self, enabled: bool):
         self.settings.setValue("ui/start_in_tray_on_autostart", bool(enabled))
 
+    def close_to_tray(self) -> bool:
+        return self.settings.value("ui/close_to_tray", True, type=bool)
+
+    def set_close_to_tray(self, enabled: bool):
+        self.settings.setValue("ui/close_to_tray", bool(enabled))
+
     def desktop_file_path(self) -> str:
         return os.path.join(os.path.expanduser("~/.config/autostart"), AUTOSTART_DESKTOP_FILENAME)
 
@@ -679,7 +685,7 @@ class AutostartDialog(QDialog):
     def __init__(self, autostart_manager: AutostartManager, parent=None):
         super().__init__(parent)
         self.autostart_manager = autostart_manager
-        self.setWindowTitle("Startup Options")
+        self.setWindowTitle("VolumeMaster Settings")
         self.setFixedSize(560, 300)
 
         layout = QVBoxLayout(self)
@@ -701,6 +707,10 @@ class AutostartDialog(QDialog):
         self.tray_box = QCheckBox("Start in system tray when launched from autostart")
         self.tray_box.setChecked(self.autostart_manager.start_in_tray())
         layout.addWidget(self.tray_box)
+
+        self.close_to_tray_box = QCheckBox("Close to system tray instead of quitting")
+        self.close_to_tray_box.setChecked(self.autostart_manager.close_to_tray())
+        layout.addWidget(self.close_to_tray_box)
 
         self.path_label = QLabel()
         self.path_label.setWordWrap(True)
@@ -735,8 +745,10 @@ class AutostartDialog(QDialog):
     def apply(self):
         minimized = self.minimized_box.isChecked()
         tray = self.tray_box.isChecked()
+
         self.autostart_manager.set_start_minimized(minimized)
         self.autostart_manager.set_start_in_tray(tray)
+        self.autostart_manager.set_close_to_tray(self.close_to_tray_box.isChecked())
         self.autostart_manager.set_enabled(self.enable_box.isChecked(), minimized, tray)
 
 
@@ -1143,7 +1155,7 @@ class MainWindow(QMainWindow):
             ("SAVE", self.save_profile, "#a6e3a1"),
             ("LOAD", self.load_profile, "#89b4fa"),
             ("DELETE", self.delete_profile, "#f38ba8"),
-            ("STARTUP", self.open_startup_settings, "#fab387"),
+            ("SETTINGS", self.open_startup_settings, "#fab387"),
             ("SETUP", self.open_onboarding, "#f9e2af"),
         ]:
             b = QPushButton(label)
@@ -1425,8 +1437,13 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def closeEvent(self, event):
-        event.ignore()
-        self.hide()
+        if self.autostart_manager.close_to_tray():
+            event.ignore()
+            self.hide()
+        else:
+            self.tray_icon.hide()
+            event.accept()
+            QApplication.quit()
 
 
 class SerialWorker(QObject):
