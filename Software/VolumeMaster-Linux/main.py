@@ -1376,8 +1376,14 @@ class MainWindow(QMainWindow):
         self.tray_icon.show()
 
     def tray_activated(self, reason):
-        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
-            self.show_window()
+        if reason in (
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+            QSystemTrayIcon.ActivationReason.Trigger,
+        ):
+            if self.isVisible():
+                self.hide()
+            else:
+                self.show_window()
 
     def show_window(self):
         self.show()
