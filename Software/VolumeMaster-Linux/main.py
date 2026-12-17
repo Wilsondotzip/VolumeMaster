@@ -150,6 +150,14 @@ def stream_signature(props: Dict[str, str]) -> str:
         ]
     )
 
+def resource_path(filename: str) -> str:
+    """Get the correct path for bundled and development resources."""
+    if getattr(sys, "frozen", False):
+        base_path = sys._MEIPASS
+    else:
+        base_path = os.path.dirname(os.path.abspath(__file__))
+
+    return os.path.join(base_path, filename)
 
 class AppIconCache:
     def __init__(self, settings: QSettings):
@@ -1022,6 +1030,7 @@ class MainWindow(QMainWindow):
         self.init_ui()
         self.load_settings()
 
+        self.tray_available = False
         self.setup_tray()
 
     def init_ui(self):
@@ -1384,17 +1393,28 @@ class MainWindow(QMainWindow):
 
     def update_tray_icon(self, connected: bool):
         icon_name = "tray-green.png" if connected else "tray-red.png"
-        self.tray_icon.setIcon(QIcon(icon_name))
+        icon_path = resource_path(icon_name)
+
+        icon = QIcon(icon_path)
+
+        if icon.isNull():
+            print(f"ERROR: Could not load tray icon: {icon_path}")
+            return
+
+        self.tray_icon.setIcon(icon)
 
         status = "Connected" if connected else "Disconnected"
         self.tray_icon.setToolTip(f"VolumeMaster - {status}")
 
     def setup_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            print("WARNING: System tray not available.")
+            return
+
         self.tray_icon = QSystemTrayIcon(self)
 
         self.update_tray_icon(False)
 
-        # Create tray menu
         tray_menu = QMenu()
 
         show_action = QAction("Open VolumeMaster", self)
@@ -1409,11 +1429,12 @@ class MainWindow(QMainWindow):
         tray_menu.addAction(exit_action)
 
         self.tray_icon.setContextMenu(tray_menu)
-
-        # Double click to open
         self.tray_icon.activated.connect(self.tray_activated)
 
+        self.tray_available = True
         self.tray_icon.show()
+        
+        print("VolumeMaster system tray initialized.")
 
     def tray_activated(self, reason):
         if reason in (
@@ -1522,6 +1543,7 @@ def main():
     qt_args = [sys.argv[0]] + [arg for arg in sys.argv[1:] if arg not in ("--minimized", "--tray")]
 
     app = QApplication(qt_args)
+    app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(
         """
         QWidget {
@@ -1566,7 +1588,7 @@ def main():
     pc = PulseCore()
     vol_worker = VolumeWorker(pc)
     win = MainWindow(pc, vol_worker, serial_config, autostart_manager)
-    if start_in_tray:
+    if start_in_tray and win.tray_available:
         win.hide()
     elif start_minimized:
         win.showMinimized()
