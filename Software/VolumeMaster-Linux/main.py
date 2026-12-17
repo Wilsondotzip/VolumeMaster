@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+from os.path import exists
 import queue
 import shlex
 import sys
@@ -11,7 +12,7 @@ from typing import Dict, List, Optional
 import pulsectl
 import serial
 from serial.tools import list_ports
-from PySide6.QtCore import QObject, QSettings, Qt, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, Signal, QLockFile
 from PySide6.QtGui import QColor, QFont, QIcon, QAction
 from PySide6.QtWidgets import (
     QApplication,
@@ -1536,6 +1537,34 @@ class SerialWorker(QObject):
                     self.connection_changed.emit(False, port_name)
                 time.sleep(SERIAL_RECONNECT_DELAY)
 
+def acquire_instance_lock() -> QLockFile:
+    """
+    Prevent multiple VolumeMaster instances from running.
+    The lock is shared across different AppImage versions.
+    """
+    lock_dir = os.path.expanduser("~/.local/share/VolumeMaster")
+    os.makedirs(lock_dir, exist_ok=True)
+
+    lock = QLockFile(os.path.join(lock_dir, "instance.lock"))
+    lock.setStaleLockTime(30000)
+
+    if not lock.tryLock(0):
+        if lock.error() == QLockFile.LockError.LockFailedError:
+            QMessageBox.information(
+                    None,
+                    "VolumeMaster",
+                    "VolumeMaster is already running.\n\n"
+                    "Please check your system tray"
+                )
+        else:
+            QMessageBox.warning(
+                    None,
+                    "VolumeMaster",
+                    "Could not acquire the application lock.\n\n"
+                    "Please check file permissions."
+            )
+        return None
+    return lock
 
 def main():
     start_minimized = "--minimized" in sys.argv[1:]
@@ -1544,6 +1573,11 @@ def main():
 
     os.environ["QT_LOGGING_RULES"] = "qt.qpa.services.warning=false"
     app = QApplication(qt_args)
+
+    instance_lock = acquire_instance_lock()
+    if instance_lock is None:
+        return
+
     app.setQuitOnLastWindowClosed(False)
     app.setDesktopFileName("VolumeMaster")
     app.setStyleSheet(
