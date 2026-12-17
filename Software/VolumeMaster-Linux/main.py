@@ -1328,6 +1328,7 @@ class MainWindow(QMainWindow):
         )
 
     def set_serial_status(self, connected: bool, port_name: str = ""):
+        self.update_tray_icon(connected)
         if connected:
             self.status_label.setText("● CONNECTED")
             self.status_label.setStyleSheet(
@@ -1369,11 +1370,17 @@ class MainWindow(QMainWindow):
             self.settings.setValue("ui/first_run_complete", False)
         self.refresh_serial_port_label()
 
+    def update_tray_icon(self, connected: bool):
+        icon_name = "tray-green.png" if connected else "tray-red.png"
+        self.tray_icon.setIcon(QIcon(icon_name))
+
+        status = "Connected" if connected else "Disconnected"
+        self.tray_icon.setToolTip(f"VolumeMaster - {status}")
+
     def setup_tray(self):
         self.tray_icon = QSystemTrayIcon(self)
 
-        self.tray_icon.setIcon(QIcon("tray-green.png"))
-        self.tray_icon.setToolTip("VolumeMaster")
+        self.update_tray_icon(False)
 
         # Create tray menu
         tray_menu = QMenu()
