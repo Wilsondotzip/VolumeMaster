@@ -285,10 +285,16 @@ class AutostartManager:
     def set_start_minimized(self, enabled: bool):
         self.settings.setValue("ui/start_minimized_on_autostart", bool(enabled))
 
+    def start_in_tray(self) -> bool:
+        return self.settings.value("ui/start_in_tray_on_autostart", False, type=bool)
+
+    def set_start_in_tray(self, enabled: bool):
+        self.settings.setValue("ui/start_in_tray_on_autostart", bool(enabled))
+
     def desktop_file_path(self) -> str:
         return os.path.join(os.path.expanduser("~/.config/autostart"), AUTOSTART_DESKTOP_FILENAME)
 
-    def launch_parts(self, minimized: bool = False) -> Optional[List[str]]:
+    def launch_parts(self, minimized: bool = False, tray: bool = False) -> Optional[List[str]]:
         if os.environ.get("APPIMAGE"):
             parts = [os.environ["APPIMAGE"]]
         else:
@@ -296,19 +302,21 @@ class AutostartManager:
             if not os.path.exists(main_path):
                 return None
             parts = [sys.executable, main_path]
-        if minimized:
+        if tray:
+            parts.append("--tray")
+        elif minimized:
             parts.append("--minimized")
         return parts
 
-    def launch_command(self, minimized: bool = False) -> Optional[str]:
-        parts = self.launch_parts(minimized=minimized)
+    def launch_command(self, minimized: bool = False, tray: bool = False) -> Optional[str]:
+        parts = self.launch_parts(minimized=minimized, tray=tray)
         if not parts:
             return None
         return " ".join(shlex.quote(part) for part in parts)
 
-    def write_desktop_entry(self, minimized: bool):
-        parts = self.launch_parts(minimized=minimized)
-        command = self.launch_command(minimized=minimized)
+    def write_desktop_entry(self, minimized: bool, tray: bool = False):
+        parts = self.launch_parts(minimized=minimized, tray=tray)
+        command = self.launch_command(minimized=minimized, tray=tray)
         if not command or not parts:
             raise RuntimeError("Could not determine a launch command for autostart.")
 
@@ -335,11 +343,13 @@ class AutostartManager:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(desktop_entry)
 
-    def set_enabled(self, enabled: bool, minimized: Optional[bool] = None):
+    def set_enabled(self, enabled: bool, minimized: Optional[bool] = None, tray: Optional[bool] = None):
         if minimized is None:
             minimized = self.start_minimized()
+        if tray is None:
+            tray = self.start_in_tray()
         if enabled:
-            self.write_desktop_entry(bool(minimized))
+            self.write_desktop_entry(bool(minimized), bool(tray))
         else:
             try:
                 os.remove(self.desktop_file_path())
@@ -688,6 +698,10 @@ class AutostartDialog(QDialog):
         self.minimized_box.setChecked(self.autostart_manager.start_minimized())
         layout.addWidget(self.minimized_box)
 
+        self.tray_box = QCheckBox("Start in system tray when launched from autostart")
+        self.tray_box.setChecked(self.autostart_manager.start_in_tray())
+        layout.addWidget(self.tray_box)
+
         self.path_label = QLabel()
         self.path_label.setWordWrap(True)
         self.path_label.setStyleSheet("color: #9399b2; font-size: 11px;")
@@ -706,17 +720,24 @@ class AutostartDialog(QDialog):
 
         self.enable_box.toggled.connect(self.refresh_preview)
         self.minimized_box.toggled.connect(self.refresh_preview)
+        self.tray_box.toggled.connect(self.refresh_preview)
         self.refresh_preview()
 
     def refresh_preview(self):
-        self.minimized_box.setEnabled(self.enable_box.isChecked())
+        enabled = self.enable_box.isChecked()
+
+        self.minimized_box.setEnabled(enabled)
+        self.tray_box.setEnabled(enabled)
         self.path_label.setText(f"Autostart file: {self.autostart_manager.desktop_file_path()}")
-        command = self.autostart_manager.launch_command(minimized=self.minimized_box.isChecked()) or "Unavailable"
+        command = self.autostart_manager.launch_command(minimized=self.minimized_box.isChecked(), tray=self.tray_box.isChecked()) or "Unavailable"
         self.launch_label.setText(f"Launch command:\n{command}")
 
     def apply(self):
-        self.autostart_manager.set_start_minimized(self.minimized_box.isChecked())
-        self.autostart_manager.set_enabled(self.enable_box.isChecked(), self.minimized_box.isChecked())
+        minimized = self.minimized_box.isChecked()
+        tray = self.tray_box.isChecked()
+        self.autostart_manager.set_start_minimized(minimized)
+        self.autostart_manager.set_start_in_tray(tray)
+        self.autostart_manager.set_enabled(self.enable_box.isChecked(), minimized, tray)
 
 
 class AppAssignmentDialog(QDialog):
@@ -1473,7 +1494,8 @@ class SerialWorker(QObject):
 
 def main():
     start_minimized = "--minimized" in sys.argv[1:]
-    qt_args = [sys.argv[0]] + [arg for arg in sys.argv[1:] if arg != "--minimized"]
+    start_in_tray = "--tray" in sys.argv[1:]
+    qt_args = [sys.argv[0]] + [arg for arg in sys.argv[1:] if arg not in ("--minimized", "--tray")]
 
     app = QApplication(qt_args)
     app.setStyleSheet(
@@ -1520,12 +1542,14 @@ def main():
     pc = PulseCore()
     vol_worker = VolumeWorker(pc)
     win = MainWindow(pc, vol_worker, serial_config, autostart_manager)
-    if start_minimized:
+    if start_in_tray:
+        win.hide()
+    elif start_minimized:
         win.showMinimized()
     else:
         win.show()
 
-    if not start_minimized and not settings.value("ui/first_run_complete", False, type=bool):
+    if not start_minimized and not start_in_tray and not settings.value("ui/first_run_complete", False, type=bool):
         dlg = OnboardingDialog(serial_config, win)
         accepted = dlg.exec()
         if accepted and dlg.remember_box.isChecked():
