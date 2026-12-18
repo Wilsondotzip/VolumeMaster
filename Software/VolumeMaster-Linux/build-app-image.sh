@@ -3,7 +3,7 @@ set -e  # Exit on any error
 
 # App metadata (customize these)
 APP_NAME="VolumeMaster"          # Change to your app name
-APP_VERSION="1.04"          # Optional version
+APP_VERSION="1.05"          # Optional version
 EXEC_NAME="main"           # Name of the PyInstaller executable (from main.py)
 DESKTOP_EXEC="main"        # Exec line in .desktop file
 
@@ -17,7 +17,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 # Step 3: Build onefile executable
-pyinstaller --onefile --name=$EXEC_NAME --add-data "icon.png:." main.py
+pyinstaller --onefile --name=$EXEC_NAME --add-data "icon.png:." --add-data "tray-green.png:." --add-data "tray-red.png:." main.py
 
 
 # Deactivate venv

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+from os.path import exists
 import queue
 import shlex
 import sys
@@ -11,8 +12,9 @@ from typing import Dict, List, Optional
 import pulsectl
 import serial
 from serial.tools import list_ports
-from PySide6.QtCore import QObject, QSettings, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon
+from PySide6.QtCore import QObject, QSettings, Qt, Signal, QLockFile
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtGui import QColor, QFont, QIcon, QAction
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -32,6 +34,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
+    QSystemTrayIcon,
+    QMenu,
+    QMainWindow,
 )
 
 BAUD_RATE = 9600
@@ -144,6 +149,14 @@ def stream_signature(props: Dict[str, str]) -> str:
         ]
     )
 
+def resource_path(filename: str) -> str:
+    """Get the correct path for bundled and development resources."""
+    if getattr(sys, "frozen", False):
+        base_path = sys._MEIPASS
+    else:
+        base_path = os.path.dirname(os.path.abspath(__file__))
+
+    return os.path.join(base_path, filename)
 
 class AppIconCache:
     def __init__(self, settings: QSettings):
@@ -279,10 +292,22 @@ class AutostartManager:
     def set_start_minimized(self, enabled: bool):
         self.settings.setValue("ui/start_minimized_on_autostart", bool(enabled))
 
+    def start_in_tray(self) -> bool:
+        return self.settings.value("ui/start_in_tray_on_autostart", False, type=bool)
+
+    def set_start_in_tray(self, enabled: bool):
+        self.settings.setValue("ui/start_in_tray_on_autostart", bool(enabled))
+
+    def close_to_tray(self) -> bool:
+        return self.settings.value("ui/close_to_tray", True, type=bool)
+
+    def set_close_to_tray(self, enabled: bool):
+        self.settings.setValue("ui/close_to_tray", bool(enabled))
+
     def desktop_file_path(self) -> str:
         return os.path.join(os.path.expanduser("~/.config/autostart"), AUTOSTART_DESKTOP_FILENAME)
 
-    def launch_parts(self, minimized: bool = False) -> Optional[List[str]]:
+    def launch_parts(self, minimized: bool = False, tray: bool = False) -> Optional[List[str]]:
         if os.environ.get("APPIMAGE"):
             parts = [os.environ["APPIMAGE"]]
         else:
@@ -290,19 +315,21 @@ class AutostartManager:
             if not os.path.exists(main_path):
                 return None
             parts = [sys.executable, main_path]
-        if minimized:
+        if tray:
+            parts.append("--tray")
+        elif minimized:
             parts.append("--minimized")
         return parts
 
-    def launch_command(self, minimized: bool = False) -> Optional[str]:
-        parts = self.launch_parts(minimized=minimized)
+    def launch_command(self, minimized: bool = False, tray: bool = False) -> Optional[str]:
+        parts = self.launch_parts(minimized=minimized, tray=tray)
         if not parts:
             return None
         return " ".join(shlex.quote(part) for part in parts)
 
-    def write_desktop_entry(self, minimized: bool):
-        parts = self.launch_parts(minimized=minimized)
-        command = self.launch_command(minimized=minimized)
+    def write_desktop_entry(self, minimized: bool, tray: bool = False):
+        parts = self.launch_parts(minimized=minimized, tray=tray)
+        command = self.launch_command(minimized=minimized, tray=tray)
         if not command or not parts:
             raise RuntimeError("Could not determine a launch command for autostart.")
 
@@ -329,11 +356,13 @@ class AutostartManager:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(desktop_entry)
 
-    def set_enabled(self, enabled: bool, minimized: Optional[bool] = None):
+    def set_enabled(self, enabled: bool, minimized: Optional[bool] = None, tray: Optional[bool] = None):
         if minimized is None:
             minimized = self.start_minimized()
+        if tray is None:
+            tray = self.start_in_tray()
         if enabled:
-            self.write_desktop_entry(bool(minimized))
+            self.write_desktop_entry(bool(minimized), bool(tray))
         else:
             try:
                 os.remove(self.desktop_file_path())
@@ -663,7 +692,7 @@ class AutostartDialog(QDialog):
     def __init__(self, autostart_manager: AutostartManager, parent=None):
         super().__init__(parent)
         self.autostart_manager = autostart_manager
-        self.setWindowTitle("Startup Options")
+        self.setWindowTitle("VolumeMaster Settings")
         self.setFixedSize(560, 300)
 
         layout = QVBoxLayout(self)
@@ -681,6 +710,14 @@ class AutostartDialog(QDialog):
         self.minimized_box = QCheckBox("Start minimized when launched from autostart")
         self.minimized_box.setChecked(self.autostart_manager.start_minimized())
         layout.addWidget(self.minimized_box)
+
+        self.tray_box = QCheckBox("Start in system tray when launched from autostart")
+        self.tray_box.setChecked(self.autostart_manager.start_in_tray())
+        layout.addWidget(self.tray_box)
+
+        self.close_to_tray_box = QCheckBox("Close to system tray instead of quitting")
+        self.close_to_tray_box.setChecked(self.autostart_manager.close_to_tray())
+        layout.addWidget(self.close_to_tray_box)
 
         self.path_label = QLabel()
         self.path_label.setWordWrap(True)
@@ -700,17 +737,26 @@ class AutostartDialog(QDialog):
 
         self.enable_box.toggled.connect(self.refresh_preview)
         self.minimized_box.toggled.connect(self.refresh_preview)
+        self.tray_box.toggled.connect(self.refresh_preview)
         self.refresh_preview()
 
     def refresh_preview(self):
-        self.minimized_box.setEnabled(self.enable_box.isChecked())
+        enabled = self.enable_box.isChecked()
+
+        self.minimized_box.setEnabled(enabled)
+        self.tray_box.setEnabled(enabled)
         self.path_label.setText(f"Autostart file: {self.autostart_manager.desktop_file_path()}")
-        command = self.autostart_manager.launch_command(minimized=self.minimized_box.isChecked()) or "Unavailable"
+        command = self.autostart_manager.launch_command(minimized=self.minimized_box.isChecked(), tray=self.tray_box.isChecked()) or "Unavailable"
         self.launch_label.setText(f"Launch command:\n{command}")
 
     def apply(self):
-        self.autostart_manager.set_start_minimized(self.minimized_box.isChecked())
-        self.autostart_manager.set_enabled(self.enable_box.isChecked(), self.minimized_box.isChecked())
+        minimized = self.minimized_box.isChecked()
+        tray = self.tray_box.isChecked()
+
+        self.autostart_manager.set_start_minimized(minimized)
+        self.autostart_manager.set_start_in_tray(tray)
+        self.autostart_manager.set_close_to_tray(self.close_to_tray_box.isChecked())
+        self.autostart_manager.set_enabled(self.enable_box.isChecked(), minimized, tray)
 
 
 class AppAssignmentDialog(QDialog):
@@ -948,7 +994,7 @@ class OnboardingDialog(QDialog):
             self.refresh_summary()
 
 
-class MainWindow(QWidget):
+class MainWindow(QMainWindow):
     def __init__(self, pc: PulseCore, vol_worker: VolumeWorker, serial_config: SerialConfig, autostart_manager: AutostartManager):
         super().__init__()
         self.pc = pc
@@ -983,8 +1029,14 @@ class MainWindow(QWidget):
         self.init_ui()
         self.load_settings()
 
+        self.tray_available = False
+        self.setup_tray()
+
     def init_ui(self):
-        root = QVBoxLayout(self)
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+
+        root = QVBoxLayout(central_widget)
         root.setContentsMargins(18, 14, 18, 14)
         root.setSpacing(10)
 
@@ -1111,7 +1163,7 @@ class MainWindow(QWidget):
             ("SAVE", self.save_profile, "#a6e3a1"),
             ("LOAD", self.load_profile, "#89b4fa"),
             ("DELETE", self.delete_profile, "#f38ba8"),
-            ("STARTUP", self.open_startup_settings, "#fab387"),
+            ("SETTINGS", self.open_startup_settings, "#fab387"),
             ("SETUP", self.open_onboarding, "#f9e2af"),
         ]:
             b = QPushButton(label)
@@ -1296,6 +1348,7 @@ class MainWindow(QWidget):
         )
 
     def set_serial_status(self, connected: bool, port_name: str = ""):
+        self.update_tray_icon(connected)
         if connected:
             self.status_label.setText("● CONNECTED")
             self.status_label.setStyleSheet(
@@ -1336,6 +1389,81 @@ class MainWindow(QWidget):
         elif accepted:
             self.settings.setValue("ui/first_run_complete", False)
         self.refresh_serial_port_label()
+
+    def update_tray_icon(self, connected: bool):
+        icon_name = "tray-green.png" if connected else "tray-red.png"
+        icon_path = resource_path(icon_name)
+
+        icon = QIcon(icon_path)
+
+        if icon.isNull():
+            print(f"ERROR: Could not load tray icon: {icon_path}")
+            return
+
+        self.tray_icon.setIcon(icon)
+
+        status = "Connected" if connected else "Disconnected"
+        self.tray_icon.setToolTip(f"VolumeMaster - {status}")
+
+    def setup_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            print("WARNING: System tray not available.")
+            return
+
+        self.tray_icon = QSystemTrayIcon(self)
+
+        self.update_tray_icon(False)
+
+        tray_menu = QMenu()
+
+        show_action = QAction("Open VolumeMaster", self)
+        show_action.triggered.connect(self.show_window)
+
+        exit_action = QAction("Exit", self)
+        exit_action.triggered.connect(self.exit_application)
+
+
+        tray_menu.addAction(show_action)
+        tray_menu.addSeparator()
+        tray_menu.addAction(exit_action)
+
+        self.tray_icon.setContextMenu(tray_menu)
+        self.tray_icon.activated.connect(self.tray_activated)
+
+        self.tray_available = True
+        self.tray_icon.show()
+        
+        print("VolumeMaster system tray initialized.")
+
+    def tray_activated(self, reason):
+        if reason in (
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+            QSystemTrayIcon.ActivationReason.Trigger,
+        ):
+            if self.isVisible():
+                self.hide()
+            else:
+                self.show_window()
+
+    def show_window(self):
+        self.show()
+        self.setWindowState(
+            self.windowState() & ~Qt.WindowState.WindowMinimized
+        )
+        self.activateWindow()
+
+    def exit_application(self):
+        self.tray_icon.hide()
+        QApplication.quit()
+
+    def closeEvent(self, event):
+        if self.autostart_manager.close_to_tray():
+            event.ignore()
+            self.hide()
+        else:
+            self.tray_icon.hide()
+            event.accept()
+            QApplication.quit()
 
 
 class SerialWorker(QObject):
@@ -1407,12 +1535,108 @@ class SerialWorker(QObject):
                     self.connection_changed.emit(False, port_name)
                 time.sleep(SERIAL_RECONNECT_DELAY)
 
+class InstanceManager(QObject):
+    """
+    Allows secondary instances to request
+    the primary instance to show its window.
+    """
+
+    def __init__(self, on_activate):
+        super().__init__()
+
+        self.server = QLocalServer(self)
+        self.on_activate = on_activate
+
+        self.server.newConnection.connect(self.handle_connection)
+
+        self.server_name = "VolumeMaster-Instance"
+
+        # cleanup stale socket
+        QLocalServer.removeServer(self.server_name)
+
+        if not self.server.listen(self.server_name):
+            raise RuntimeError(f"Could not start instance server: {self.server.errorString()}")
+
+    def handle_connection(self):
+        while self.server.hasPendingConnections():
+            client = self.server.nextPendingConnection()
+
+            if client:
+                client.waitForReadyRead(1000)
+                message = bytes(client.readAll()).decode("utf-8", errors="ignore")
+
+            if message == "ACTIVATE":
+                self.on_activate()
+
+            client.disconnectFromServer()
+            client.deleteLater()
+
+def request_existing_instance():
+    """
+    Ask the already-running instance to show its window.
+    """
+
+    socket = QLocalSocket()
+    socket.connectToServer("VolumeMaster-Instance")
+
+    if not socket.waitForConnected(1000):
+        return False
+
+    socket.write(b"ACTIVATE")
+    socket.flush()
+    socket.waitForBytesWritten(1000)
+    socket.disconnectFromServer()
+
+    return True
+
+def acquire_instance_lock() -> QLockFile:
+    """
+    Prevent multiple VolumeMaster instances from running.
+    The lock is shared across different AppImage versions.
+    Secondary instances request activation of the primary instance.
+    """
+
+    lock_dir = os.path.expanduser("~/.local/share/VolumeMaster")
+    os.makedirs(lock_dir, exist_ok=True)
+
+    lock = QLockFile(os.path.join(lock_dir, "instance.lock"))
+    lock.setStaleLockTime(30000)
+
+    if not lock.tryLock(0):
+        if lock.error() == QLockFile.LockError.LockFailedError:
+            if request_existing_instance():
+                return None
+            
+            QMessageBox.information(
+                    None,
+                    "VolumeMaster",
+                    "VolumeMaster is already running, but could not\n\n"
+                    "communicate with the existing instance."
+                )
+        else:
+            QMessageBox.warning(
+                    None,
+                    "VolumeMaster",
+                    "Could not acquire the application lock.\n\n"
+                    "Please check file permissions."
+            )
+        return None
+    return lock
 
 def main():
     start_minimized = "--minimized" in sys.argv[1:]
-    qt_args = [sys.argv[0]] + [arg for arg in sys.argv[1:] if arg != "--minimized"]
+    start_in_tray = "--tray" in sys.argv[1:]
+    qt_args = [sys.argv[0]] + [arg for arg in sys.argv[1:] if arg not in ("--minimized", "--tray")]
 
+    os.environ["QT_LOGGING_RULES"] = "qt.qpa.services.warning=false"
     app = QApplication(qt_args)
+
+    instance_lock = acquire_instance_lock()
+    if instance_lock is None:
+        return
+
+    app.setQuitOnLastWindowClosed(False)
+    app.setDesktopFileName("VolumeMaster")
     app.setStyleSheet(
         """
         QWidget {
@@ -1457,12 +1681,15 @@ def main():
     pc = PulseCore()
     vol_worker = VolumeWorker(pc)
     win = MainWindow(pc, vol_worker, serial_config, autostart_manager)
-    if start_minimized:
+    instance_manager = InstanceManager(win.show_window)
+    if start_in_tray and win.tray_available:
+        win.hide()
+    elif start_minimized:
         win.showMinimized()
     else:
         win.show()
 
-    if not start_minimized and not settings.value("ui/first_run_complete", False, type=bool):
+    if not start_minimized and not start_in_tray and not settings.value("ui/first_run_complete", False, type=bool):
         dlg = OnboardingDialog(serial_config, win)
         accepted = dlg.exec()
         if accepted and dlg.remember_box.isChecked():
