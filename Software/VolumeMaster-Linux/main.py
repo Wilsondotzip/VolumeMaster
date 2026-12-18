@@ -13,6 +13,7 @@ import pulsectl
 import serial
 from serial.tools import list_ports
 from PySide6.QtCore import QObject, QSettings, Qt, Signal, QLockFile
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtGui import QColor, QFont, QIcon, QAction
 from PySide6.QtWidgets import (
     QApplication,
@@ -1537,11 +1538,64 @@ class SerialWorker(QObject):
                     self.connection_changed.emit(False, port_name)
                 time.sleep(SERIAL_RECONNECT_DELAY)
 
+class InstanceManager(QObject):
+    """
+    Allows secondary instances to request
+    the primary instance to show its window.
+    """
+
+    def __init__(self, on_activate):
+        super().__init__()
+
+        self.server = QLocalServer(self)
+        self.on_activate = on_activate
+
+        self.server.newConnection.connect(self.handle_connection)
+
+        self.server_name = "VolumeMaster-Instance"
+
+        if not self.server.listen(self.server_name):
+            raise RuntimeError(f"Could not start instance server: {self.server.errorString()}")
+
+    def handle_connection(self):
+        while self.server.hasPendingConnections():
+            client = self.server.nextPendingConnection()
+
+            if client:
+                client.waitForReadyRead(1000)
+                message = bytes(client.readAll()).decode("utf-8", errors="ignore")
+
+            if message == "ACTIVATE":
+                self.on_activate()
+
+            client.disconnectFromServer()
+            client.deleteLater()
+
+def request_existing_instance():
+    """
+    Ask the already-running instance to show its window.
+    """
+
+    socket = QLocalSocket()
+    socket.connectToServer("VolumeMaster-Instance")
+
+    if not socket.waitForConnected(1000):
+        return False
+
+    socket.write(b"ACTIVATE")
+    socket.flush()
+    socket.waitForBytesWritten(1000)
+    socket.disconnectFromServer()
+
+    return True
+
 def acquire_instance_lock() -> QLockFile:
     """
     Prevent multiple VolumeMaster instances from running.
     The lock is shared across different AppImage versions.
+    Secondary instances request activation of the primary instance.
     """
+
     lock_dir = os.path.expanduser("~/.local/share/VolumeMaster")
     os.makedirs(lock_dir, exist_ok=True)
 
@@ -1550,11 +1604,14 @@ def acquire_instance_lock() -> QLockFile:
 
     if not lock.tryLock(0):
         if lock.error() == QLockFile.LockError.LockFailedError:
+            if request_existing_instance():
+                return None
+            
             QMessageBox.information(
                     None,
                     "VolumeMaster",
-                    "VolumeMaster is already running.\n\n"
-                    "Please check your system tray"
+                    "VolumeMaster is already running, but could not\n\n"
+                    "communicate with the existing instance."
                 )
         else:
             QMessageBox.warning(
@@ -1624,6 +1681,7 @@ def main():
     pc = PulseCore()
     vol_worker = VolumeWorker(pc)
     win = MainWindow(pc, vol_worker, serial_config, autostart_manager)
+    instance_manager = InstanceManager(win.show_window)
     if start_in_tray and win.tray_available:
         win.hide()
     elif start_minimized:
