@@ -1554,6 +1554,9 @@ class InstanceManager(QObject):
 
         self.server_name = "VolumeMaster-Instance"
 
+        # cleanup stale socket
+        QLocalServer.removeServer(self.server_name)
+
         if not self.server.listen(self.server_name):
             raise RuntimeError(f"Could not start instance server: {self.server.errorString()}")
 
